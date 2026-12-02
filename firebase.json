@@ -1,0 +1,8 @@
+{
+  "firestore": [
+    {
+      "database": "ai-studio-freelancedesigne-bd71128c-c861-48a3-9740-bd035655a906",
+      "rules": "firestore.rules"
+    }
+  ]
+}

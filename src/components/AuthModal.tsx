@@ -770,34 +770,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </div>
               </div>
 
-              {/* Demo quick switch */}
-              <div className="pt-2">
-                <div className="text-[11px] text-stone-500 font-medium mb-1.5 text-center">
-                  1-Click instant demo logins:
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      loginAsDemo('designer');
-                      onClose();
-                    }}
-                    className="px-2.5 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-[11px] font-semibold text-center transition-colors cursor-pointer truncate"
-                  >
-                    🎨 Candidate Demo
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      loginAsDemo('employer');
-                      onClose();
-                    }}
-                    className="px-2.5 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-[11px] font-semibold text-center transition-colors cursor-pointer truncate"
-                  >
-                    🏢 Employer Demo
-                  </button>
-                </div>
-              </div>
             </div>
           )}
         </div>

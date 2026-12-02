@@ -123,7 +123,7 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
   onViewCreatedJob,
   onOpenManageListings,
 }) => {
-  const { user, postJob, loginAsDemo, updateProfile } = useAuth();
+  const { user, postJob } = useAuth();
 
   const [title, setTitle] = useState('');
   const [company, setCompany] = useState(user?.companyName || '');
@@ -213,9 +213,7 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
     ? customLocationText.trim() || 'Riyadh, Saudi Arabia'
     : location;
 
-  const isFullyVerified = Boolean(
-    user && (user.isVerified || (user.emailVerified && user.phoneVerified))
-  );
+  const isFullyVerified = Boolean(user?.emailVerified);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -227,7 +225,7 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
 
     if (!isFullyVerified) {
       setError(
-        'Account verification required: Only verified employers (both email and SMS phone verification) can list jobs.'
+        'Verify your email address before posting a job.'
       );
       return;
     }
@@ -601,17 +599,6 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
               </button>
             </div>
 
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  loginAsDemo('employer');
-                }}
-                className="text-xs text-[#5925DC] hover:text-[#471cb3] font-semibold underline cursor-pointer"
-              >
-                ⚡ Fast Demo: Continue as Verified Employer
-              </button>
-            </div>
           </div>
         ) : !isFullyVerified ? (
           /* NOT VERIFIED GATE */
@@ -628,7 +615,7 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
                 Verify Your Account to Post Jobs
               </h3>
               <p className="text-stone-600 text-xs sm:text-sm leading-relaxed">
-                Only verified employers are allowed to list jobs on Dakarlaton. Both Email and SMS phone verification must be completed to protect our candidate community.
+                Verify your email address to post a job.
               </p>
             </div>
 
@@ -653,24 +640,6 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center justify-between text-xs p-2.5 rounded-xl bg-white border border-stone-200">
-                <div className="flex items-center gap-2.5">
-                  <Phone className="w-4 h-4 text-stone-500" />
-                  <div>
-                    <div className="font-semibold text-stone-800">Mobile / WhatsApp SMS</div>
-                    <div className="text-[11px] text-stone-500">{user.phoneNumber || 'Phone not set'}</div>
-                  </div>
-                </div>
-                {user.phoneVerified ? (
-                  <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-700 flex items-center gap-1">
-                    <Check className="w-3 h-3" /> Verified
-                  </span>
-                ) : (
-                  <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-700 flex items-center gap-1">
-                    <AlertCircle className="w-3 h-3" /> Pending
-                  </span>
-                )}
-              </div>
             </div>
 
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3 max-w-md mx-auto pt-2">
@@ -693,17 +662,6 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
               </button>
             </div>
 
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  updateProfile({ isVerified: true, emailVerified: true, phoneVerified: true });
-                }}
-                className="text-xs text-amber-700 hover:text-amber-900 font-semibold underline cursor-pointer"
-              >
-                ⚡ Fast Demo: Mark Account Verified Instantly
-              </button>
-            </div>
           </div>
         ) : (
           /* FORM VIEW FOR FULLY VERIFIED USERS */

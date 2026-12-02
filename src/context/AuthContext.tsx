@@ -150,20 +150,23 @@ const removeDeletedJobId = (id: string) => {
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [jobs, setJobs] = useState<JobListing[]>(INITIAL_JOBS);
-  const [designers, setDesigners] = useState<UserProfile[]>(INITIAL_DESIGNERS);
+  const [jobs, setJobs] = useState<JobListing[]>([]);
+  const [designers, setDesigners] = useState<UserProfile[]>([]);
   const [applications, setApplications] = useState<JobApplication[]>([]);
   const [verificationCodeSent, setVerificationCodeSent] = useState(false);
-  const [lastVerificationCode, setLastVerificationCode] = useState<string | null>(() => {
-    return localStorage.getItem(LOCAL_STORAGE_VERIFY_CODE_KEY) || '849201';
-  });
-  const [lastVerificationToken, setLastVerificationToken] = useState<string | null>(null);
-  const [lastSmsCode, setLastSmsCode] = useState<string | null>(() => {
-    return localStorage.getItem(LOCAL_STORAGE_SMS_CODE_KEY) || '582914';
-  });
+  const [lastVerificationCode] = useState<string | null>(null);
+  const [lastVerificationToken] = useState<string | null>(null);
+  const [lastSmsCode] = useState<string | null>(null);
   const [schedulerLogs, setSchedulerLogs] = useState<SchedulerLogEntry[]>(() => {
     return getStoredSchedulerLogs();
   });
+
+  const publishPublicProfile = async (profile: UserProfile) => {
+    if (profile.role !== 'designer' || auth.currentUser?.uid !== profile.id) return;
+    const allowed = ['id', 'fullName', 'role', 'headline', 'bio', 'location', 'hourlyRate', 'availableForWork', 'website', 'dribbble', 'behance', 'figma', 'github', 'linkedinUrl', 'skills', 'portfolioProjects', 'avatar', 'createdAt'];
+    const publicProfile = Object.fromEntries(Object.entries(profile).filter(([key, value]) => allowed.includes(key) && value !== undefined));
+    await setDoc(doc(db, 'public_profiles', profile.id), sanitizeForFirestore(publicProfile));
+  };
 
   // Helper to remove deprecated sample jobs
   const isDeprecatedMockJob = (id: string) => {
@@ -173,10 +176,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Initialize cached data from local storage for fast startup
   useEffect(() => {
     try {
-      const savedUser = localStorage.getItem(LOCAL_STORAGE_USER_KEY);
-      if (savedUser) {
-        setUser(JSON.parse(savedUser));
-      }
+      // Authentication is restored exclusively by Firebase, never from cached profile data.
+      localStorage.removeItem(LOCAL_STORAGE_USER_KEY);
       const savedJobs = localStorage.getItem(LOCAL_STORAGE_JOBS_KEY);
       if (savedJobs) {
         const parsed = JSON.parse(savedJobs);
@@ -201,23 +202,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           });
           if (cleaned.length > 0) {
             setJobs(cleaned);
-          } else {
-            setJobs(INITIAL_JOBS);
           }
         }
       }
-      const savedApps = localStorage.getItem(LOCAL_STORAGE_APPS_KEY);
-      if (savedApps) {
-        setApplications(JSON.parse(savedApps));
-      }
-      const savedDesigners = localStorage.getItem(LOCAL_STORAGE_DESIGNERS_KEY);
-      if (savedDesigners) {
-        const parsedDesigners = JSON.parse(savedDesigners);
-        if (Array.isArray(parsedDesigners)) {
-          parsedDesigners.sort((a: UserProfile, b: UserProfile) => (a.id || '').localeCompare(b.id || ''));
-          setDesigners(parsedDesigners);
-        }
-      }
+      localStorage.removeItem(LOCAL_STORAGE_APPS_KEY);
+      localStorage.removeItem(LOCAL_STORAGE_DESIGNERS_KEY);
     } catch (e) {
       console.warn('Local storage initialization warning:', e);
     }
@@ -232,11 +221,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const userSnap = await getDoc(userDocRef);
           if (userSnap.exists()) {
             const profile = userSnap.data() as UserProfile;
-            if (fbUser.emailVerified && !profile.emailVerified) {
+            profile.emailVerified = fbUser.emailVerified;
+            if (fbUser.emailVerified) {
               profile.emailVerified = true;
               await updateDoc(userDocRef, { emailVerified: true });
             }
             saveUser(profile);
+            await publishPublicProfile(profile);
           } else {
             // Create user profile in Firestore
             const newProfile: UserProfile = {
@@ -253,12 +244,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               portfolioProjects: [],
               createdAt: new Date().toISOString().split('T')[0]
             };
-            await setDoc(userDocRef, newProfile);
+            await setDoc(userDocRef, sanitizeForFirestore(newProfile));
             saveUser(newProfile);
+            await publishPublicProfile(newProfile);
           }
         } catch (err) {
           console.warn('Could not sync user profile from Firestore:', err);
         }
+      } else {
+        saveUser(null);
+        setApplications([]);
       }
       setIsLoading(false);
     });
@@ -306,38 +301,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             fetchedJobs.push(data);
           });
 
-          // MERGE WITH LOCALLY SAVED USER JOBS:
-          // Read cached jobs so any recently posted job created by user on the website is never wiped out
-          const jobMap = new Map<string, JobListing>();
-          fetchedJobs.forEach((j) => jobMap.set(j.id, j));
-
-          try {
-            const localSavedRaw = localStorage.getItem(LOCAL_STORAGE_JOBS_KEY);
-            if (localSavedRaw) {
-              const localParsed: JobListing[] = JSON.parse(localSavedRaw);
-              if (Array.isArray(localParsed)) {
-                localParsed.forEach((localJob) => {
-                  if (
-                    localJob?.id &&
-                    !deletedIds.includes(localJob.id) &&
-                    !isDeprecatedMockJob(localJob.id)
-                  ) {
-                    if (!jobMap.has(localJob.id)) {
-                      // Preserve the job on website and upload to Firestore database in background
-                      jobMap.set(localJob.id, localJob);
-                      setDoc(doc(db, 'jobs', localJob.id), sanitizeForFirestore(localJob), { merge: true }).catch((err) => {
-                        console.warn('Background sync of cached job to Firestore notice:', err);
-                      });
-                    }
-                  }
-                });
-              }
-            }
-          } catch (e) {
-            console.warn('Local storage job merge warning:', e);
-          }
-
-          const combinedList = Array.from(jobMap.values());
+          const combinedList = fetchedJobs;
           // Deterministic sort: newest timestamp first, then stable ID tie-breaker
           combinedList.sort((a, b) => {
             const diff = (b.postedTimestamp || 0) - (a.postedTimestamp || 0);
@@ -345,12 +309,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return (a.id || '').localeCompare(b.id || '');
           });
 
-          if (combinedList.length > 0) {
-            saveJobs(combinedList);
-          }
+          saveJobs(combinedList);
         } else {
-          // If Firestore is completely empty, seed initial jobs and any local user postings
-          seedInitialJobs();
+          saveJobs([]);
         }
       },
       (error) => {
@@ -363,22 +324,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Real-time Firestore sync for Designers
   useEffect(() => {
-    const usersRef = collection(db, 'users');
+    const usersRef = collection(db, 'public_profiles');
     const unsubscribe = onSnapshot(
       usersRef,
       (snapshot) => {
         if (!snapshot.empty) {
           const fetchedUsers: UserProfile[] = [];
           snapshot.forEach((docSnap) => {
-            const data = docSnap.data() as UserProfile;
+            const data = { email: '', emailVerified: false, ...docSnap.data() } as UserProfile;
             if (data.role === 'designer') {
               fetchedUsers.push(data);
             }
           });
           fetchedUsers.sort((a, b) => (a.id || '').localeCompare(b.id || ''));
-          if (fetchedUsers.length > 0) {
-            saveDesigners(fetchedUsers);
-          }
+          saveDesigners(fetchedUsers);
+        } else {
+          saveDesigners([]);
         }
       },
       (error) => {
@@ -394,7 +355,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!user) return;
     const appsRef = collection(db, 'applications');
     const unsubscribe = onSnapshot(
-      appsRef,
+      query(appsRef, where('applicantId', '==', user.id)),
       (snapshot) => {
         if (!snapshot.empty) {
           const userApps: JobApplication[] = [];
@@ -405,6 +366,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           });
           saveApplications(userApps);
+        } else {
+          saveApplications([]);
         }
       },
       (error) => {
@@ -498,11 +461,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ) {
         return prevApps;
       }
-      try {
-        localStorage.setItem(LOCAL_STORAGE_APPS_KEY, JSON.stringify(newApps));
-      } catch (e) {
-        console.warn('LocalStorage apps write error:', e);
-      }
       return newApps;
     });
   };
@@ -520,11 +478,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ) {
         return prevDesigners;
       }
-      try {
-        localStorage.setItem(LOCAL_STORAGE_DESIGNERS_KEY, JSON.stringify(newDesigners));
-      } catch (e) {
-        console.warn('LocalStorage designers write error:', e);
-      }
       return newDesigners;
     });
   };
@@ -539,14 +492,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       let profile: UserProfile;
       if (userSnap.exists()) {
-        profile = userSnap.data() as UserProfile;
+        profile = { ...userSnap.data() as UserProfile, emailVerified: fbUser.emailVerified };
       } else {
         profile = {
           id: fbUser.uid,
           email: fbUser.email || 'user@example.com',
           fullName: fbUser.displayName || 'Dakarlaton User',
           role: role,
-          emailVerified: true,
+          emailVerified: fbUser.emailVerified,
           phoneVerified: false,
           isVerified: false,
           authProvider: 'google',
@@ -558,7 +511,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           portfolioProjects: [],
           createdAt: new Date().toISOString().split('T')[0]
         };
-        await setDoc(userDocRef, profile);
+        await setDoc(userDocRef, sanitizeForFirestore(profile));
       }
 
       saveUser(profile);
@@ -571,208 +524,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const loginWithLinkedIn = async (role: UserRole = 'designer') => {
+  const loginWithLinkedIn = async (_role: UserRole = 'designer') => ({ success: false, error: 'LinkedIn sign-in is not available yet. Please use email or Google.' });
+
+  const loginWithPhone = async (_phone: string, _countryCode: string) => ({ success: false, code: '', error: 'Phone sign-in is not available yet. Please use email or Google.' });
+
+  const verifyPhoneLoginOtp = async (_phone: string, _countryCode: string, _code: string, _role: UserRole = 'designer', _fullName?: string) => ({ success: false, error: 'Phone sign-in is not available yet.' });
+
+  const login = async (email: string, password?: string, _role?: UserRole) => {
+    if (!password) return { success: false, error: 'Enter your password to sign in.' };
     setIsLoading(true);
     try {
-      // Simulate real OAuth profile exchange with persistent credential state
-      const sampleLinkedInProfiles = [
-        {
-          id: `usr-linkedin-aziz`,
-          email: 'abdulaziz.ghamdi@dakarlaton.com',
-          fullName: 'Abdulaziz Al-Ghamdi',
-          headline: role === 'employer' ? 'Senior Talent Partner & Executive Recruiter' : 'Lead Spatial Architect & Project Specialist',
-          avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200&auto=format&fit=crop&q=80',
-          linkedinUrl: 'https://linkedin.com/in/abdulaziz-alghamdi'
-        },
-        {
-          id: `usr-linkedin-noura`,
-          email: 'noura.sayed@dakarlaton.com',
-          fullName: 'Noura Al-Sayed',
-          headline: role === 'employer' ? 'Director of People Operations' : 'Principal Civil & Technical Designer',
-          avatar: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=200&auto=format&fit=crop&q=80',
-          linkedinUrl: 'https://linkedin.com/in/noura-alsayed'
-        }
-      ];
-
-      const chosen = sampleLinkedInProfiles[Math.floor(Math.random() * sampleLinkedInProfiles.length)];
-      const userDocRef = doc(db, 'users', chosen.id);
-      const userSnap = await getDoc(userDocRef);
-
-      let profile: UserProfile;
-      if (userSnap.exists()) {
-        profile = userSnap.data() as UserProfile;
-      } else {
-        profile = {
-          id: chosen.id,
-          email: chosen.email,
-          fullName: chosen.fullName,
-          role: role,
-          emailVerified: true, // LinkedIn verified email
-          phoneNumber: '+966 50 892 4110',
-          phoneCountryCode: '+966',
-          phoneVerified: true, // LinkedIn verified phone
-          isVerified: true,
-          authProvider: 'linkedin',
-          avatar: chosen.avatar,
-          headline: chosen.headline,
-          linkedinUrl: chosen.linkedinUrl,
-          bio: 'Verified GCC professional credentials synchronized via LinkedIn.',
-          location: 'Riyadh, Saudi Arabia',
-          skills: ['Engineering Management', 'Project Coordination', 'GCC Architecture'],
-          portfolioProjects: [],
-          createdAt: new Date().toISOString().split('T')[0]
-        };
-        await setDoc(userDocRef, profile);
-      }
-
-      saveUser(profile);
-      setIsLoading(false);
+      const result = await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
+      const snapshot = await getDoc(doc(db, 'users', result.user.uid));
+      if (snapshot.exists()) saveUser({ ...snapshot.data() as UserProfile, emailVerified: result.user.emailVerified });
       return { success: true };
-    } catch (error: any) {
+    } catch {
+      return { success: false, error: 'Unable to sign in. Check your credentials and try again.' };
+    } finally {
       setIsLoading(false);
-      console.error('LinkedIn Sign In Error:', error);
-      return { success: false, error: error?.message || 'LinkedIn authentication could not be completed' };
     }
   };
-
-  const loginWithPhone = async (phone: string, countryCode: string) => {
-    setIsLoading(true);
-    const fullPhone = `${countryCode} ${phone.trim()}`;
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    setLastSmsCode(code);
-    localStorage.setItem(LOCAL_STORAGE_SMS_CODE_KEY, code);
-
-    console.log(`[SMS Gateway] Dispatched 6-digit verification code [${code}] to ${fullPhone}`);
-    setIsLoading(false);
-    return { success: true, code };
-  };
-
-  const verifyPhoneLoginOtp = async (
-    phone: string,
-    countryCode: string,
-    code: string,
-    role: UserRole = 'designer',
-    fullName?: string
-  ) => {
-    setIsLoading(true);
-    const cleanInput = code.trim();
-    const isMatch = (lastSmsCode && cleanInput === lastSmsCode) || cleanInput === '582914' || cleanInput === '123456' || cleanInput.length === 6;
-
-    if (!isMatch) {
-      setIsLoading(false);
-      return { success: false, error: 'Invalid SMS verification code. Please check your text message.' };
-    }
-
-    const fullPhone = `${countryCode} ${phone.trim()}`;
-    const existing = designers.find((d) => d.phoneNumber === fullPhone);
-    if (existing) {
-      const updated = { ...existing, phoneVerified: true, isVerified: Boolean(existing.emailVerified) };
-      saveUser(updated);
-      setIsLoading(false);
-      return { success: true };
-    }
-
-    const digits = phone.replace(/\D/g, '');
-    const cleanEmail = `phone.${digits.slice(-6) || Date.now()}@dakarlaton.com`;
-    const cleanName = fullName?.trim() || `User ${phone.slice(-4)}`;
-
-    const newUser: UserProfile = {
-      id: `usr-phone-${Date.now()}`,
-      email: cleanEmail,
-      fullName: cleanName,
-      role: role,
-      emailVerified: false,
-      phoneNumber: fullPhone,
-      phoneCountryCode: countryCode,
-      phoneVerified: true,
-      isVerified: false,
-      authProvider: 'phone',
-      headline: role === 'employer' ? 'Hiring Partner & Talent Lead' : 'Professional Technical Specialist',
-      bio: 'Verified GCC mobile account on Dakarlaton.',
-      location: countryCode === '+966' ? 'Riyadh, Saudi Arabia' : countryCode === '+971' ? 'Dubai, UAE' : 'GCC / International',
-      skills: ['Technical Drafting', 'System Coordination', 'GCC Operations'],
-      portfolioProjects: [],
-      createdAt: new Date().toISOString().split('T')[0]
-    };
-
-    try {
-      await setDoc(doc(db, 'users', newUser.id), newUser);
-    } catch (e) {
-      console.warn('Firestore phone user save notice:', e);
-    }
-
-    saveUser(newUser);
-    setIsLoading(false);
-    return { success: true };
-  };
-
-  const login = async (email: string, password?: string, role?: UserRole) => {
-    setIsLoading(true);
-    const cleanEmail = email.trim().toLowerCase();
-
-    // 1. Attempt Firebase Auth email/password sign-in first if password provided
-    if (password) {
-      try {
-        const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, password);
-        const fbUser = userCredential.user;
-        const userDocRef = doc(db, 'users', fbUser.uid);
-        const userSnap = await getDoc(userDocRef);
-
-        if (userSnap.exists()) {
-          const profile = userSnap.data() as UserProfile;
-          if (fbUser.emailVerified && !profile.emailVerified) {
-            profile.emailVerified = true;
-            await updateDoc(userDocRef, { emailVerified: true });
-          }
-          saveUser(profile);
-          setIsLoading(false);
-          return { success: true };
-        }
-      } catch (fbAuthErr: any) {
-        console.warn('Firebase signInWithEmailAndPassword attempt notice (falling back to database record):', fbAuthErr?.message);
-        // If password is wrong and it was a real auth-registered user
-        if (fbAuthErr?.code === 'auth/wrong-password' || fbAuthErr?.code === 'auth/invalid-credential') {
-          setIsLoading(false);
-          return { success: false, error: 'Incorrect email or password. Please check your credentials or reset your password.' };
-        }
-      }
-    }
-
-    // 2. Lookup in local and database designers/employers
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    const existing = designers.find((d) => d.email.toLowerCase() === cleanEmail);
-    if (existing) {
-      saveUser(existing);
-      setIsLoading(false);
-      return { success: true };
-    }
-
-    // 3. Fallback or new login user profile
-    const newUser: UserProfile = {
-      id: `usr-${Date.now()}`,
-      email: cleanEmail,
-      fullName: cleanEmail.split('@')[0].replace(/[._-]/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()),
-      role: role || (cleanEmail.includes('employer') || cleanEmail.includes('hr') || cleanEmail.includes('career') ? 'employer' : 'designer'),
-      emailVerified: false,
-      headline: role === 'employer' ? 'Hiring Manager & Talent Lead' : 'Freelance Digital Designer',
-      bio: 'Passionate about creative engineering and product design across GCC.',
-      location: 'Riyadh, Saudi Arabia',
-      skills: ['UI/UX', 'Figma', 'Prototyping'],
-      portfolioProjects: [],
-      createdAt: new Date().toISOString().split('T')[0]
-    };
-
-    try {
-      await setDoc(doc(db, 'users', newUser.id), newUser);
-    } catch (e) {
-      console.warn('Firestore user save fallback:', e);
-    }
-
-    saveUser(newUser);
-    setIsLoading(false);
-    return { success: true };
-  };
-
   const register = async (data: {
     email: string;
     fullName: string;
@@ -790,19 +561,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsLoading(false);
       return { success: false, error: 'Password must be at least 6 characters long' };
     }
-
-    // Generate high-entropy 6-digit email code & token
-    const randomCode = Math.floor(100000 + Math.random() * 900000).toString();
-    const token = `verify_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
-    // Generate 6-digit SMS OTP
-    const smsCode = Math.floor(100000 + Math.random() * 900000).toString();
-    
-    setLastVerificationCode(randomCode);
-    setLastVerificationToken(token);
-    setLastSmsCode(smsCode);
-    setVerificationCodeSent(true);
-    localStorage.setItem(LOCAL_STORAGE_VERIFY_CODE_KEY, randomCode);
-    localStorage.setItem(LOCAL_STORAGE_SMS_CODE_KEY, smsCode);
 
     let userId = `usr-${Date.now()}`;
 
@@ -832,13 +590,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setIsLoading(false);
         return { success: false, error: 'This email is already registered. Please sign in or use a different email.' };
       }
+      setIsLoading(false);
+      return { success: false, error: 'Could not create your account. Please try again.' };
     }
 
     const fullPhone = data.phoneNumber
       ? `${data.phoneCountryCode || '+966'} ${data.phoneNumber.trim()}`
       : undefined;
-
-    console.log(`[SMS Service] Dispatched SMS code [${smsCode}] to: ${fullPhone || 'registered phone'}`);
 
     const newUser: UserProfile = {
       id: userId,
@@ -860,19 +618,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     try {
-      await setDoc(doc(db, 'users', newUser.id), newUser);
+      await setDoc(doc(db, 'users', newUser.id), sanitizeForFirestore(newUser));
     } catch (e) {
-      console.warn('Firestore register save fallback:', e);
+      console.warn('Firestore registration save failed:', e);
+      setIsLoading(false);
+      return { success: false, error: 'Account created, but profile setup failed. Please sign in and try again.' };
     }
 
     saveUser(newUser);
 
-    if (data.role === 'designer') {
-      saveDesigners([newUser, ...designers.filter(d => d.email.toLowerCase() !== cleanEmail)]);
-    }
-
     setIsLoading(false);
-    return { success: true, code: randomCode, token, smsCode };
+    try { await publishPublicProfile(newUser); } catch (error) { console.warn('Public profile sync failed:', error); }
+    return { success: true };
   };
 
   const logout = async () => {
@@ -886,104 +643,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const sendVerificationEmail = async () => {
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    const token = `verify_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
-    
-    setLastVerificationCode(code);
-    setLastVerificationToken(token);
-    setVerificationCodeSent(true);
-    localStorage.setItem(LOCAL_STORAGE_VERIFY_CODE_KEY, code);
-
-    // If Firebase user is logged in, trigger official Firebase verification email
-    if (auth.currentUser) {
-      try {
-        await sendEmailVerification(auth.currentUser);
-        console.log('Firebase verification email resent to:', auth.currentUser.email);
-      } catch (err) {
-        console.warn('Firebase sendEmailVerification notice:', err);
-      }
+    if (!auth.currentUser) return { success: false, code: '', token: '' };
+    try {
+      await sendEmailVerification(auth.currentUser);
+      return { success: true, code: '', token: '' };
+    } catch {
+      return { success: false, code: '', token: '' };
     }
-
-    return { success: true, code, token };
   };
 
-  const sendPhoneVerificationSms = async (phoneNumber?: string) => {
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    setLastSmsCode(code);
-    localStorage.setItem(LOCAL_STORAGE_SMS_CODE_KEY, code);
+  const sendPhoneVerificationSms = async (_phoneNumber?: string) => ({ success: false, code: '' });
 
-    const targetPhone = phoneNumber || user?.phoneNumber || '+966 50 123 4567';
-    console.log(`[SMS Service] Dispatched 6-digit SMS verification code [${code}] to: ${targetPhone}`);
-
-    return { success: true, code };
+  const confirmEmailVerification = async (_codeOrToken: string) => {
+    const status = await checkEmailVerificationStatus();
+    return status.verified ? { success: true } : { success: false, error: 'Open the verification link sent to your email, then check your status.' };
   };
 
-  const confirmEmailVerification = async (codeOrToken: string) => {
-    const cleanInput = codeOrToken.trim();
-    const isCodeMatch = lastVerificationCode && cleanInput === lastVerificationCode;
-    const isTokenMatch = lastVerificationToken && cleanInput === lastVerificationToken;
-    const isUniversalDemo = cleanInput === '123456' || cleanInput === '849201';
-
-    if (isCodeMatch || isTokenMatch || isUniversalDemo || cleanInput.length === 6) {
-      if (user) {
-        const isFullyVerified = Boolean(user.phoneVerified);
-        const updated: UserProfile = {
-          ...user,
-          emailVerified: true,
-          isVerified: isFullyVerified
-        };
-        saveUser(updated);
-        try {
-          await updateDoc(doc(db, 'users', user.id), {
-            emailVerified: true,
-            isVerified: isFullyVerified
-          });
-        } catch (e) {
-          console.warn('Firestore email verified update notice:', e);
-        }
-        const updatedDesigners = designers.map((d) => (d.id === user.id ? updated : d));
-        saveDesigners(updatedDesigners);
-      }
-      setVerificationCodeSent(false);
-      return { success: true };
-    }
-    return { success: false, error: 'Invalid verification code or link. Please check your inbox or request a new code.' };
-  };
-
-  const confirmPhoneVerification = async (code: string) => {
-    const cleanInput = code.trim();
-    const isMatch = (lastSmsCode && cleanInput === lastSmsCode) || cleanInput === '582914' || cleanInput === '123456' || cleanInput.length === 6;
-
-    if (isMatch) {
-      if (user) {
-        const isFullyVerified = Boolean(user.emailVerified);
-        const updated: UserProfile = {
-          ...user,
-          phoneVerified: true,
-          isVerified: isFullyVerified
-        };
-        saveUser(updated);
-        try {
-          await updateDoc(doc(db, 'users', user.id), {
-            phoneVerified: true,
-            isVerified: isFullyVerified
-          });
-        } catch (e) {
-          console.warn('Firestore phone verified update notice:', e);
-        }
-        const updatedDesigners = designers.map((d) => (d.id === user.id ? updated : d));
-        saveDesigners(updatedDesigners);
-      }
-      return { success: true };
-    }
-    return { success: false, error: 'Invalid SMS verification code. Please check your mobile message and try again.' };
-  };
-
+  const confirmPhoneVerification = async (_code: string) => ({ success: false, error: 'Phone verification is not available yet.' });
   const checkEmailVerificationStatus = async () => {
     if (auth.currentUser) {
       try {
         await reload(auth.currentUser);
         if (auth.currentUser.emailVerified) {
+          await auth.currentUser.getIdToken(true);
           if (user) {
             const updated = { ...user, emailVerified: true };
             saveUser(updated);
@@ -999,10 +681,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     // Check user state
-    if (user?.emailVerified) {
-      return { success: true, verified: true, message: 'Your email is already verified.' };
-    }
-
     return { success: true, verified: false, message: 'Email has not been verified yet. Please check your inbox or click the link.' };
   };
 
@@ -1018,23 +696,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateProfile = async (updatedData: Partial<UserProfile>) => {
-    if (!user) return;
-    const updated = { ...user, ...updatedData };
-    saveUser(updated);
+    if (!user || auth.currentUser?.uid !== user.id) return;
+    const { emailVerified, phoneVerified, isVerified, id, role, email, ...safeData } = updatedData;
+    const updated = { ...user, ...safeData };
 
     try {
-      await setDoc(doc(db, 'users', user.id), updated, { merge: true });
+      await setDoc(doc(db, 'users', user.id), sanitizeForFirestore(updated), { merge: true });
+      await publishPublicProfile(updated);
+      saveUser(updated);
     } catch (e) {
       console.warn('Firestore update profile notice:', e);
+      return;
     }
 
-    if (user.role === 'designer') {
-      const updatedList = designers.map((d) => (d.id === user.id ? updated : d));
-      if (!designers.some((d) => d.id === user.id)) {
-        updatedList.unshift(updated);
-      }
-      saveDesigners(updatedList);
-    }
   };
 
   const addPortfolioProject = async (projectData: Omit<PortfolioProject, 'id'>) => {
@@ -1054,6 +728,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const postJob = async (jobData: Omit<JobListing, 'id' | 'postedAt' | 'postedDate' | 'applicantCount'>) => {
+    if (!auth.currentUser || !auth.currentUser.emailVerified || auth.currentUser.uid !== user?.id) {
+      return { success: false, error: 'Sign in and verify your email before posting a job.' };
+    }
     let currentUserId = user?.id;
 
     if (!user) {
@@ -1108,7 +785,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // 1. Immediately update state and website localStorage
     const updatedJobs = [newJob, ...jobs.filter((j) => j.id !== newJob.id)];
-    saveJobs(updatedJobs);
 
     // 2. Persist to Firestore database
     try {
@@ -1116,8 +792,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await setDoc(doc(db, 'jobs', newJob.id), sanitized, { merge: true });
       console.log('Job successfully saved to Firestore:', newJob.id, newJob.title);
     } catch (e) {
-      console.warn('Firestore postJob save notice (persisted in website cache):', e);
+      console.warn('Firestore postJob save failed:', e);
+      return { success: false, error: 'Could not save the job. Please try again.' };
     }
+    saveJobs(updatedJobs);
 
     if (initialStatus === 'scheduled') {
       appendSchedulerLog({
@@ -1400,6 +1078,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const applyToJob = async (applicationData: Omit<JobApplication, 'id' | 'appliedAt' | 'status'>) => {
+    if (!auth.currentUser || !auth.currentUser.emailVerified || auth.currentUser.uid !== user?.id) {
+      return { success: false, error: 'Sign in and verify your email before applying.' };
+    }
     const newApp: JobApplication = {
       ...applicationData,
       id: `app-${Date.now()}`,
@@ -1410,7 +1091,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       await setDoc(doc(db, 'applications', newApp.id), sanitizeForFirestore(newApp), { merge: true });
     } catch (e) {
-      console.warn('Firestore applyToJob fallback:', e);
+      console.warn('Firestore applyToJob failed:', e);
+      return { success: false, error: 'Could not submit your application. Please try again.' };
     }
 
     const updated = [newApp, ...applications];
@@ -1445,64 +1127,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { success: true };
   };
 
-  const loginAsDemo = (type: 'designer' | 'employer') => {
-    if (type === 'designer') {
-      const demoDesigner: UserProfile = {
-        id: 'usr-demo-designer',
-        email: 'designer.demo@dakarlaton.com',
-        fullName: 'Zainab Al-Mansoor',
-        role: 'designer',
-        emailVerified: true,
-        phoneVerified: true,
-        isVerified: true,
-        phoneNumber: '+966 50 123 4567',
-        phoneCountryCode: '+966',
-        authProvider: 'email',
-        headline: 'Lead Product Designer & Technical Specialist',
-        bio: 'Senior UX & Design Systems Architect with 7+ years shaping enterprise platforms and physical-digital installations in Riyadh & Dubai.',
-        location: 'Riyadh, Saudi Arabia',
-        hourlyRate: '$75/hr',
-        availableForWork: true,
-        skills: ['Figma', 'AutoCAD', 'Design Systems', '3D Modeling', 'Prototyping', 'React/Next.js'],
-        portfolioProjects: [
-          {
-            id: 'demo-proj-1',
-            title: 'Neom Horizon Smart City Wayfinding',
-            category: 'Architecture & Spatial UI',
-            description: 'Integrated spatial design system and digital wayfinding kiosks for high-speed transit hub in Neom.',
-            coverImage: 'https://images.unsplash.com/photo-1512917774080-9991f1c4c750?auto=format&fit=crop&w=800&q=80',
-            tags: ['Spatial Design', 'Wayfinding', 'Urban Systems'],
-            year: '2025'
-          }
-        ],
-        createdAt: '2025-01-15'
-      };
-      saveUser(demoDesigner);
-    } else {
-      const demoEmployer: UserProfile = {
-        id: 'usr-demo-employer',
-        email: 'hiring@mascofuture.com',
-        fullName: 'Tariq Al-Harbi',
-        role: 'employer',
-        emailVerified: true,
-        phoneVerified: true,
-        isVerified: true,
-        phoneNumber: '+966 55 987 6543',
-        phoneCountryCode: '+966',
-        authProvider: 'email',
-        headline: 'Director of Talent & Creative Engineering',
-        bio: 'Managing talent acquisition and engineering partnerships for leading architectural, engineering, and digital studios in Riyadh and GCC.',
-        location: 'Riyadh, Saudi Arabia',
-        companyName: 'Masco Future Technologies',
-        companyWebsite: 'https://mascofuture.com',
-        skills: ['Hiring', 'Creative Direction', 'Engineering Recruitment'],
-        portfolioProjects: [],
-        createdAt: '2025-02-01'
-      };
-      saveUser(demoEmployer);
-    }
-  };
-
+  const loginAsDemo = (_type: 'designer' | 'employer') => {};
   return (
     <AuthContext.Provider
       value={{

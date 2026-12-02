@@ -101,7 +101,7 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({ job, isOpen, onClose, on
             </div>
             <h3 className="text-2xl font-bold text-stone-900">Application Submitted!</h3>
             <p className="text-stone-600 text-sm max-w-md mx-auto">
-              Your portfolio and proposal for <span className="font-semibold text-stone-900">{job.title}</span> have been sent to <span className="font-semibold text-stone-900">{job.company}</span>.
+              Your application for <span className="font-semibold text-stone-900">{job.title}</span> has been saved. Contact the employer directly using the listing's contact details.
             </p>
           </div>
         ) : (
