@@ -40,14 +40,20 @@ export const Footer: React.FC<FooterProps> = ({
   const [email, setEmail] = useState('');
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [subscribeError, setSubscribeError] = useState('');
 
   const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email || !email.includes('@')) return;
 
     setLoading(true);
-    await subscribeToAlerts(email, 'GCC - All Categories');
+    setSubscribeError('');
+    const result = await subscribeToAlerts(email, 'GCC - All Categories');
     setLoading(false);
+    if (!result.success) {
+      setSubscribeError(result.error || 'Could not save your subscription. Please try again.');
+      return;
+    }
     setIsSubscribed(true);
   };
 
@@ -309,10 +315,11 @@ export const Footer: React.FC<FooterProps> = ({
               {isSubscribed ? (
                 <div className="text-xs text-emerald-400 font-semibold bg-emerald-950/40 p-2.5 rounded-xl border border-emerald-800/50 flex items-center gap-1.5">
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>Subscribed! Check your inbox.</span>
+                  <span>Subscription saved.</span>
                 </div>
               ) : (
                 <form onSubmit={handleSubscribe} className="space-y-2">
+                  {subscribeError && <p role="alert" className="text-xs text-red-300">{subscribeError}</p>}
                   <div className="relative">
                     <input
                       type="email"

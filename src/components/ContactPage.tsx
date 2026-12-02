@@ -22,6 +22,7 @@ export const ContactPage: React.FC = () => {
   const [message, setMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [submitError, setSubmitError] = useState('');
   const [openFaqId, setOpenFaqId] = useState<string | null>('faq-1');
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -29,8 +30,13 @@ export const ContactPage: React.FC = () => {
     if (!fullName || !email || !message) return;
 
     setIsSubmitting(true);
-    await submitContact({ fullName, email, topic, message });
+    setSubmitError('');
+    const result = await submitContact({ fullName, email, topic, message });
     setIsSubmitting(false);
+    if (!result.success) {
+      setSubmitError(result.error || 'Could not send your message. Please try again.');
+      return;
+    }
     setSuccess(true);
     setFullName('');
     setEmail('');
@@ -151,6 +157,7 @@ export const ContactPage: React.FC = () => {
               </div>
             ) : (
               <form onSubmit={handleSubmit} className="space-y-4">
+                {submitError && <p role="alert" className="text-sm text-red-700">{submitError}</p>}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-stone-700 mb-1.5">

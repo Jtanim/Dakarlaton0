@@ -67,10 +67,6 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({ job, isOpen, onClose, on
 
     if (res.success) {
       setSuccess(true);
-      setTimeout(() => {
-        setSuccess(false);
-        onClose();
-      }, 1800);
     } else {
       setError(res.error || 'Failed to submit application');
     }
@@ -88,7 +84,7 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({ job, isOpen, onClose, on
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
       <div className="bg-white rounded-3xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-stone-200 relative max-h-[90vh] overflow-y-auto">
         <button
-          onClick={onClose}
+          onClick={() => { setSuccess(false); onClose(); }}
           className="absolute top-4 right-4 text-stone-400 hover:text-stone-700 p-2 rounded-full hover:bg-stone-100 transition-colors cursor-pointer"
         >
           <X className="w-5 h-5" />
@@ -101,8 +97,10 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({ job, isOpen, onClose, on
             </div>
             <h3 className="text-2xl font-bold text-stone-900">Application Submitted!</h3>
             <p className="text-stone-600 text-sm max-w-md mx-auto">
-              Your application for <span className="font-semibold text-stone-900">{job.title}</span> has been saved. Contact the employer directly using the listing's contact details.
+              Your application for <span className="font-semibold text-stone-900">{job.title}</span> is saved for the listing owner. To contact {job.company} directly, send an email using the button below.
             </p>
+            {job.contactEmail && <a className="inline-flex rounded-full bg-purple-700 px-5 py-3 text-sm font-semibold text-white" href={`mailto:${encodeURIComponent(job.contactEmail)}?subject=${encodeURIComponent(`Application for ${job.title}`)}&body=${encodeURIComponent(`${coverLetter}\n\nPortfolio: ${portfolioUrl}\n\nName: ${user?.fullName || ''}\nEmail: ${user?.email || ''}`)}`}>Email application to {job.company}</a>}
+            <p className="text-xs text-stone-500">Your email application is sent only after you review and send it in your email app.</p>
           </div>
         ) : (
           <div className="space-y-6">

@@ -419,7 +419,7 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
                     <span className="font-bold text-[#1C1917]">
                       "{createdJob.title}"
                     </span>{' '}
-                    has been saved and queued. The automated scheduler will flip it to <span className="font-bold text-emerald-700">Live</span> on{' '}
+                    has been saved for{' '}
                     <span className="font-bold text-[#1C1917]">
                       {createdJob.scheduledAt
                         ? new Date(createdJob.scheduledAt).toLocaleString('en-US', {
@@ -430,7 +430,7 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
                             minute: '2-digit',
                           })
                         : 'the scheduled date'}
-                    </span>.
+                    </span>. Open the site while signed in after that time to publish it; it cannot be published while you are offline.
                   </p>
                 </div>
               </>
@@ -1094,10 +1094,10 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
                     </div>
                     <div>
                       <h4 className="text-xs font-bold text-[#1F104F] uppercase tracking-wider">
-                        Publishing Timing & Automated Expiry
+                        Publishing Timing & Expiry
                       </h4>
                       <p className="text-[11px] text-stone-500">
-                        Choose whether this listing goes live immediately or automatically flips live at a scheduled future date.
+                        Scheduled changes run while you are signed in and the site is open.
                       </p>
                     </div>
                   </div>
@@ -1148,7 +1148,7 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
                 {publishTiming === 'scheduled' && (
                   <div className="space-y-2.5 pt-1 animate-in fade-in duration-150">
                     <label className="block text-xs font-semibold text-stone-700">
-                      Publish Date & Time (Listing will automatically flip live) *
+                      Scheduled Publish Date & Time *
                     </label>
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                       <input
@@ -1221,7 +1221,7 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
                     </div>
 
                     <p className="text-[11px] text-stone-500 bg-white/70 p-2.5 rounded-xl border border-purple-100 leading-relaxed">
-                      💡 <strong>Automated Publishing:</strong> This listing will remain hidden from candidates on the public job board until the scheduled timestamp, when it will automatically flip to Live.
+                      This listing stays private until it is published. After the scheduled time, open the site while signed in to publish it.
                     </p>
                   </div>
                 )}

@@ -30,6 +30,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  deleteField,
   onSnapshot,
   query,
   where,
@@ -85,8 +86,8 @@ interface AuthContextType {
   clearSchedulerLogs: () => void;
   schedulerLogs: SchedulerLogEntry[];
   applyToJob: (applicationData: Omit<JobApplication, 'id' | 'appliedAt' | 'status'>) => Promise<{ success: boolean; error?: string }>;
-  submitContact: (data: { fullName: string; email: string; topic: string; message: string }) => Promise<{ success: boolean }>;
-  subscribeToAlerts: (email: string, region: string) => Promise<{ success: boolean }>;
+  submitContact: (data: { fullName: string; email: string; topic: string; message: string }) => Promise<{ success: boolean; error?: string }>;
+  subscribeToAlerts: (email: string, region: string) => Promise<{ success: boolean; error?: string }>;
   loginAsDemo: (type: 'designer' | 'employer') => void;
 }
 
@@ -178,33 +179,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       // Authentication is restored exclusively by Firebase, never from cached profile data.
       localStorage.removeItem(LOCAL_STORAGE_USER_KEY);
-      const savedJobs = localStorage.getItem(LOCAL_STORAGE_JOBS_KEY);
-      if (savedJobs) {
-        const parsed = JSON.parse(savedJobs);
-        if (Array.isArray(parsed)) {
-          const cleaned = parsed
-            .filter((j: JobListing) => !isDeprecatedMockJob(j.id))
-            .map((j: JobListing) => {
-              const dt = formatJobDateTime(j);
-              const ts = getJobTimestamp(j);
-              return {
-                ...j,
-                postedDate: dt.date,
-                postedTime: dt.time,
-                postedAt: dt.fullFormatted,
-                postedTimestamp: ts
-              };
-            });
-          cleaned.sort((a, b) => {
-            const diff = (b.postedTimestamp || 0) - (a.postedTimestamp || 0);
-            if (diff !== 0) return diff;
-            return (a.id || '').localeCompare(b.id || '');
-          });
-          if (cleaned.length > 0) {
-            setJobs(cleaned);
-          }
-        }
-      }
       localStorage.removeItem(LOCAL_STORAGE_APPS_KEY);
       localStorage.removeItem(LOCAL_STORAGE_DESIGNERS_KEY);
     } catch (e) {
@@ -275,53 +249,40 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [user]);
 
-  // Real-time Firestore sync for Jobs
+  // Public and owner queries are separate so Firestore can enforce draft privacy.
   useEffect(() => {
     const jobsRef = collection(db, 'jobs');
-    const unsubscribe = onSnapshot(
-      jobsRef,
-      (snapshot) => {
-        const deletedIds = getDeletedJobIds();
-
-        if (!snapshot.empty) {
-          const fetchedJobs: JobListing[] = [];
-          snapshot.forEach((docSnap) => {
-            const data = docSnap.data() as JobListing;
-            if (isDeprecatedMockJob(data.id) || deletedIds.includes(data.id)) {
-              // Ignore deprecated sample job doc or deleted job doc
-              return;
-            }
-            // Normalize exact date and time
-            const dt = formatJobDateTime(data);
-            const ts = getJobTimestamp(data);
-            data.postedDate = dt.date;
-            data.postedTime = dt.time;
-            data.postedAt = dt.fullFormatted;
-            data.postedTimestamp = ts;
-            fetchedJobs.push(data);
-          });
-
-          const combinedList = fetchedJobs;
-          // Deterministic sort: newest timestamp first, then stable ID tie-breaker
-          combinedList.sort((a, b) => {
-            const diff = (b.postedTimestamp || 0) - (a.postedTimestamp || 0);
-            if (diff !== 0) return diff;
-            return (a.id || '').localeCompare(b.id || '');
-          });
-
-          saveJobs(combinedList);
-        } else {
-          saveJobs([]);
-        }
-      },
-      (error) => {
-        console.warn('Firestore jobs snapshot listener error (falling back to cache):', error);
+    let publicJobs: JobListing[] = [];
+    let ownJobs: JobListing[] = [];
+    const legacyJobs = new Map<string, JobListing>();
+    const mergeJobs = () => {
+      const deletedIds = getDeletedJobIds();
+      const byId = new Map<string, JobListing>();
+      for (const item of [...publicJobs, ...legacyJobs.values(), ...ownJobs]) {
+        if (isDeprecatedMockJob(item.id) || deletedIds.includes(item.id)) continue;
+        const dt = formatJobDateTime(item);
+        byId.set(item.id, { ...item, postedDate: dt.date, postedTime: dt.time, postedAt: dt.fullFormatted, postedTimestamp: getJobTimestamp(item) });
       }
-    );
-
-    return () => unsubscribe();
-  }, []);
-
+      saveJobs(Array.from(byId.values()).sort((a, b) => (b.postedTimestamp || 0) - (a.postedTimestamp || 0) || a.id.localeCompare(b.id)));
+    };
+    const unsubscribePublic = onSnapshot(query(jobsRef, where('status', '==', 'published')), snapshot => {
+      publicJobs = snapshot.docs.map(d => d.data() as JobListing);
+      mergeJobs();
+    }, error => console.warn('Could not load public jobs:', error));
+    // These three published listings predate the status field. Firestore cannot
+    // query for a missing field, so read only the explicitly approved legacy IDs.
+    const legacyIds = ['job-1787143873065', 'job-1787217718816', 'job-autocad-riyadh'];
+    const unsubscribeLegacy = legacyIds.map(id => onSnapshot(doc(db, 'jobs', id), snapshot => {
+      if (snapshot.exists()) legacyJobs.set(id, snapshot.data() as JobListing);
+      else legacyJobs.delete(id);
+      mergeJobs();
+    }, () => { legacyJobs.delete(id); mergeJobs(); }));
+    const unsubscribeOwn = user?.id ? onSnapshot(query(jobsRef, where('employerId', '==', user.id)), snapshot => {
+      ownJobs = snapshot.docs.map(d => d.data() as JobListing);
+      mergeJobs();
+    }, error => console.warn('Could not load your jobs:', error)) : () => {};
+    return () => { unsubscribePublic(); unsubscribeOwn(); unsubscribeLegacy.forEach(unsubscribe => unsubscribe()); };
+  }, [user?.id]);
   // Real-time Firestore sync for Designers
   useEffect(() => {
     const usersRef = collection(db, 'public_profiles');
@@ -423,26 +384,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const saveJobs = (newJobs: JobListing[]) => {
     setJobs((prevJobs) => {
-      if (
-        prevJobs.length === newJobs.length &&
-        prevJobs.every(
-          (pj, idx) =>
-            pj.id === newJobs[idx]?.id &&
-            pj.postedTimestamp === newJobs[idx]?.postedTimestamp &&
-            pj.applicantCount === newJobs[idx]?.applicantCount &&
-            pj.title === newJobs[idx]?.title &&
-            pj.company === newJobs[idx]?.company &&
-            pj.status === newJobs[idx]?.status &&
-            pj.scheduledAt === newJobs[idx]?.scheduledAt &&
-            pj.expiresAt === newJobs[idx]?.expiresAt
-        )
-      ) {
+      if (JSON.stringify(prevJobs) === JSON.stringify(newJobs)) {
         return prevJobs;
-      }
-      try {
-        localStorage.setItem(LOCAL_STORAGE_JOBS_KEY, JSON.stringify(newJobs));
-      } catch (e) {
-        console.warn('LocalStorage jobs write error:', e);
       }
       return newJobs;
     });
@@ -838,17 +781,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       postedTimestamp: now.getTime()
     };
     delete updatedJob.scheduledAt;
+    const expired = updatedJob.expiresAt && new Date(updatedJob.expiresAt).getTime() <= now.getTime();
+    if (expired) delete updatedJob.expiresAt;
 
     try {
-      await updateDoc(doc(db, 'jobs', jobId), sanitizeForFirestore({
+      await updateDoc(doc(db, 'jobs', jobId), {
         status: 'published',
         postedAt: updatedJob.postedAt,
         postedDate: updatedJob.postedDate,
         postedTime: updatedJob.postedTime,
-        postedTimestamp: updatedJob.postedTimestamp
-      }));
+        postedTimestamp: updatedJob.postedTimestamp,
+        scheduledAt: deleteField(),
+        ...(expired ? { expiresAt: deleteField() } : {})
+      });
     } catch (err) {
       console.warn('Firestore publishJobNow notice:', err);
+      return { success: false, error: 'Could not publish this listing. Check that you own it and try again.' };
     }
 
     appendSchedulerLog({
@@ -882,6 +830,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }));
     } catch (err) {
       console.warn('Firestore expireJobNow notice:', err);
+      return { success: false, error: 'Could not expire this listing. Check that you own it and try again.' };
     }
 
     appendSchedulerLog({
@@ -920,6 +869,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await updateDoc(doc(db, 'jobs', jobId), sanitizeForFirestore(firestoreUpdates));
     } catch (err) {
       console.warn('Firestore updateJobSchedule notice:', err);
+      return { success: false, error: 'Could not update this schedule. Check that you own it and try again.' };
     }
 
     appendSchedulerLog({
@@ -951,6 +901,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const updatedList = await Promise.all(
       list.map(async (job) => {
+        // A visitor cannot change another employer's listing.
+        if (!auth.currentUser || job.employerId !== auth.currentUser.uid) return job;
         // 1. Check for scheduled jobs due for automatic publishing
         const isScheduled =
           job.status === 'scheduled' ||
@@ -959,8 +911,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (isScheduled && job.scheduledAt) {
           const schedTime = new Date(job.scheduledAt).getTime();
           if (!isNaN(schedTime) && schedTime <= now.getTime()) {
-            hasChanges = true;
-            autoPublishedCount++;
             const formattedDate = now.toLocaleDateString('en-US', {
               month: 'short',
               day: 'numeric',
@@ -982,16 +932,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             };
 
             try {
-              await updateDoc(doc(db, 'jobs', job.id), sanitizeForFirestore({
+              await updateDoc(doc(db, 'jobs', job.id), {
                 status: 'published',
                 postedAt: publishedJob.postedAt,
                 postedDate: publishedJob.postedDate,
                 postedTime: publishedJob.postedTime,
-                postedTimestamp: publishedJob.postedTimestamp
-              }));
+                postedTimestamp: publishedJob.postedTimestamp,
+                scheduledAt: deleteField()
+              });
             } catch (err) {
               console.warn('Firestore auto-publish notice:', err);
+              return job;
             }
+            delete publishedJob.scheduledAt;
+            hasChanges = true;
+            autoPublishedCount++;
 
             appendSchedulerLog({
               jobId: job.id,
@@ -1008,15 +963,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         // 2. Check for live jobs that have passed their expiration date
-        const isCurrentlyLive =
-          (job.status === 'published' || !job.status) &&
-          isJobLive(job, new Date(now.getTime() - 1000));
+        const isCurrentlyLive = job.status === 'published' || !job.status;
 
         if (isCurrentlyLive && job.expiresAt) {
           const expTime = new Date(job.expiresAt).getTime();
           if (!isNaN(expTime) && expTime <= now.getTime()) {
-            hasChanges = true;
-            autoExpiredCount++;
 
             const expiredJob: JobListing = {
               ...job,
@@ -1029,7 +980,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               }));
             } catch (err) {
               console.warn('Firestore auto-expire notice:', err);
+              return job;
             }
+            hasChanges = true;
+            autoExpiredCount++;
 
             appendSchedulerLog({
               jobId: job.id,
@@ -1110,19 +1064,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await setDoc(doc(db, 'contact_messages', contactMsg.id), contactMsg);
     } catch (e) {
       console.warn('Firestore submitContact fallback:', e);
+      return { success: false, error: 'Could not send your message. Please try again.' };
     }
     return { success: true };
   };
 
   const subscribeToAlerts = async (email: string, region: string) => {
+    const id = `sub-${crypto.randomUUID()}`;
     try {
-      await setDoc(doc(db, 'subscribers', `sub-${Date.now()}`), {
+      await setDoc(doc(db, 'subscriptions', id), {
+        id,
         email,
         region,
         subscribedAt: new Date().toISOString()
       });
     } catch (e) {
       console.warn('Firestore subscribe fallback:', e);
+      return { success: false, error: 'Could not save your subscription. Please try again.' };
     }
     return { success: true };
   };

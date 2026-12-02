@@ -28,6 +28,13 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    // Three previously public listings predate the status field. Do not expand
+    // this list to newly created jobs; owners can set a status when editing.
+    function isLegacyPublicJob(jobId, data) {
+      return jobId in ['job-1787143873065', 'job-1787217718816', 'job-autocad-riyadh'] &&
+        !('status' in data) && !('scheduledAt' in data) && !('expiresAt' in data);
+    }
+
     function isAdmin() {
       return isSignedIn() && (
         (request.auth.token.email_verified == true && request.auth.token.email == 'tanimmkd@gmail.com') ||
@@ -105,8 +112,12 @@ service cloud.firestore {
 
     // Job Listings (Open public read for job seekers, verified creation/management)
     match /jobs/{jobId} {
-      allow read: if true;
-      allow create: if isSignedIn() && request.auth.token.email_verified == true && incoming().employerId == request.auth.uid && isValidJobListing(incoming()) && isValidId(jobId);
+      allow get: if isLegacyPublicJob(jobId, resource.data) ||
+        (isSignedIn() && resource.data.employerId == request.auth.uid) ||
+        (('status' in resource.data) && resource.data.status == 'published') || isAdmin();
+      allow list: if (isSignedIn() && resource.data.employerId == request.auth.uid) ||
+        (('status' in resource.data) && resource.data.status == 'published') || isAdmin();
+      allow create: if isSignedIn() && request.auth.token.email_verified == true && incoming().employerId == request.auth.uid && ('status' in incoming()) && isValidJobListing(incoming()) && isValidId(jobId);
       allow update: if (
         isSignedIn() && (resource.data.employerId == request.auth.uid || isAdmin())
       ) && incoming().employerId == existing().employerId && isValidJobListing(incoming()) && isValidId(jobId);
@@ -118,10 +129,14 @@ service cloud.firestore {
       allow read: if isSignedIn() && (
         resource.data.applicantId == request.auth.uid ||
         (request.auth.token.email_verified == true && resource.data.applicantEmail == request.auth.token.email) ||
+        get(/databases/$(database)/documents/jobs/$(resource.data.jobId)).data.employerId == request.auth.uid ||
         isAdmin()
       );
-      allow create: if isSignedIn() && request.auth.token.email_verified == true && incoming().applicantId == request.auth.uid && incoming().applicantEmail == request.auth.token.email && isValidJobApplication(incoming()) && isValidId(applicationId);
-      allow update: if isSignedIn() && (resource.data.applicantId == request.auth.uid || isAdmin()) && isValidJobApplication(incoming());
+      allow create: if isSignedIn() && request.auth.token.email_verified == true && incoming().applicantId == request.auth.uid && incoming().applicantEmail == request.auth.token.email && isValidJobApplication(incoming()) && isValidId(applicationId) &&
+        ((('status' in get(/databases/$(database)/documents/jobs/$(incoming().jobId)).data) && get(/databases/$(database)/documents/jobs/$(incoming().jobId)).data.status == 'published') ||
+         isLegacyPublicJob(incoming().jobId, get(/databases/$(database)/documents/jobs/$(incoming().jobId)).data));
+      allow update: if isSignedIn() && (resource.data.applicantId == request.auth.uid || isAdmin()) && isValidJobApplication(incoming()) &&
+        incoming().jobId == resource.data.jobId && incoming().applicantId == resource.data.applicantId && incoming().applicantEmail == resource.data.applicantEmail;
       allow delete: if isSignedIn() && (resource.data.applicantId == request.auth.uid || isAdmin());
     }
 

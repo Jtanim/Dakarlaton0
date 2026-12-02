@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { JobListing, JobStatus } from '../types';
 import { isJobLive, formatTimeRemaining } from '../utils/jobScheduler';
 import { formatJobDateTime } from '../utils/dateUtils';
+import { EmployerApplications } from './EmployerApplications';
 import {
   X,
   Calendar,
@@ -47,7 +48,7 @@ export const ManageListingsModal: React.FC<ManageListingsModalProps> = ({
     clearSchedulerLogs,
   } = useAuth();
 
-  const [activeTab, setActiveTab] = useState<'all' | 'live' | 'scheduled' | 'expired' | 'logs'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'live' | 'scheduled' | 'expired' | 'applications' | 'logs'>('all');
   const [editingJobId, setEditingJobId] = useState<string | null>(null);
   const [editScheduledDate, setEditScheduledDate] = useState('');
   const [editExpiresDate, setEditExpiresDate] = useState('');
@@ -67,8 +68,9 @@ export const ManageListingsModal: React.FC<ManageListingsModalProps> = ({
   if (!isOpen) return null;
 
   // Categorize jobs
-  const liveJobs = jobs.filter((j) => isJobLive(j, currentTime));
-  const scheduledJobs = jobs.filter((j) => {
+  const managedJobs = jobs.filter((j) => user && j.employerId === user.id);
+  const liveJobs = managedJobs.filter((j) => isJobLive(j, currentTime));
+  const scheduledJobs = managedJobs.filter((j) => {
     if (j.status === 'scheduled') return true;
     if (j.scheduledAt) {
       const sched = new Date(j.scheduledAt).getTime();
@@ -76,7 +78,7 @@ export const ManageListingsModal: React.FC<ManageListingsModalProps> = ({
     }
     return false;
   });
-  const expiredJobs = jobs.filter((j) => {
+  const expiredJobs = managedJobs.filter((j) => {
     if (j.status === 'expired') return true;
     if (j.expiresAt) {
       const exp = new Date(j.expiresAt).getTime();
@@ -95,7 +97,7 @@ export const ManageListingsModal: React.FC<ManageListingsModalProps> = ({
         return expiredJobs;
       case 'all':
       default:
-        return jobs;
+        return managedJobs;
     }
   };
 
@@ -118,7 +120,7 @@ export const ManageListingsModal: React.FC<ManageListingsModalProps> = ({
     if (res.success) {
       setActionFeedback(`"${title}" published live immediately.`);
       setTimeout(() => setActionFeedback(null), 3500);
-    }
+    } else setActionFeedback(res.error || 'Could not publish this listing.');
   };
 
   const handleExpireNow = async (jobId: string, title: string) => {
@@ -126,7 +128,7 @@ export const ManageListingsModal: React.FC<ManageListingsModalProps> = ({
     if (res.success) {
       setActionFeedback(`"${title}" moved to expired/archived.`);
       setTimeout(() => setActionFeedback(null), 3500);
-    }
+    } else setActionFeedback(res.error || 'Could not expire this listing.');
   };
 
   const handleReactivateJob = async (job: JobListing) => {
@@ -135,7 +137,7 @@ export const ManageListingsModal: React.FC<ManageListingsModalProps> = ({
     if (res.success) {
       setActionFeedback(`"${job.title}" re-activated and published live!`);
       setTimeout(() => setActionFeedback(null), 3500);
-    }
+    } else setActionFeedback(res.error || 'Could not reactivate this listing.');
   };
 
   const handleSaveScheduleEdit = async (jobId: string) => {
@@ -153,7 +155,11 @@ export const ManageListingsModal: React.FC<ManageListingsModalProps> = ({
       updates.expiresAt = new Date(editExpiresDate).toISOString();
     }
 
-    await updateJobSchedule(jobId, updates);
+    const result = await updateJobSchedule(jobId, updates);
+    if (!result.success) {
+      setActionFeedback(result.error || 'Could not update this schedule.');
+      return;
+    }
     setEditingJobId(null);
     setEditScheduledDate('');
     setEditExpiresDate('');
@@ -287,7 +293,7 @@ export const ManageListingsModal: React.FC<ManageListingsModalProps> = ({
                 : 'text-stone-600 hover:bg-stone-100'
             }`}
           >
-            All Listings ({jobs.length})
+            All Listings ({managedJobs.length})
           </button>
           <button
             onClick={() => setActiveTab('live')}
@@ -323,6 +329,10 @@ export const ManageListingsModal: React.FC<ManageListingsModalProps> = ({
             Expired ({expiredJobs.length})
           </button>
           <button
+            onClick={() => setActiveTab('applications')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap ${activeTab === 'applications' ? 'bg-[#1F104F] text-white' : 'text-stone-600 hover:bg-stone-100'}`}
+          >Applications</button>
+          <button
             onClick={() => setActiveTab('logs')}
             className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ml-auto ${
               activeTab === 'logs'
@@ -337,7 +347,7 @@ export const ManageListingsModal: React.FC<ManageListingsModalProps> = ({
 
         {/* Scrollable Content Area */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
-          {activeTab === 'logs' ? (
+          {activeTab === 'applications' ? <EmployerApplications jobs={managedJobs} /> : activeTab === 'logs' ? (
             /* Scheduler Activity Log View */
             <div className="space-y-3">
               <div className="flex items-center justify-between">
@@ -787,7 +797,7 @@ export const ManageListingsModal: React.FC<ManageListingsModalProps> = ({
         <div className="p-4 border-t border-stone-200 bg-stone-50 flex items-center justify-between text-xs text-stone-500 shrink-0">
           <div className="flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4 text-emerald-600" />
-            <span>Automated in-app scheduler ticks every 10 seconds to check due dates.</span>
+            <span>Due dates are checked while you are signed in and this website is open; changes do not run while you are offline.</span>
           </div>
           <button
             onClick={onClose}
